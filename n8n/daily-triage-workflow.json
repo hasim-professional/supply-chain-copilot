@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "Supply Chain Daily Triage (HITL)",
   "nodes": [
     {
@@ -12,31 +12,48 @@
           ]
         }
       },
+      "id": "schedule-trigger-07-00-ist-",
       "name": "Schedule Trigger (07:00 IST)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [240, 300]
+      "position": [
+        0,
+        0
+      ]
     },
     {
       "parameters": {
         "url": "https://erp.internal/export/inventory.csv",
         "options": {
-          "timeout": 15000
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
         }
       },
+      "id": "fetch-erp-csv",
       "name": "Fetch ERP CSV",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [460, 300]
+      "position": [
+        220,
+        0
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const raw = $input.first().json.data || '';\nconst lines = String(raw).split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);\nif (lines.length < 2) {\n  throw new Error('Empty ERP CSV — aborting before HITL approval.');\n}\nconst headers = lines[0].split(',').map(h => h.trim());\nconst seen = new Set();\nconst cleanRows = [];\nfor (let i = 1; i < lines.length; i++) {\n  const cells = lines[i].split(',').map(c => c.trim());\n  const row = {};\n  headers.forEach((h, idx) => { row[h] = cells[idx] ?? ''; });\n  const key = row.sku || row.ref_id || `${i}`;\n  if (seen.has(key)) continue;\n  seen.add(key);\n  cleanRows.push(row);\n}\nreturn [{ json: { clean_rows: cleanRows } }];"
+        "jsCode": "const text = String($input.first().json.data ?? '').replace(/^\\uFEFF/, '').trim();\nif (!text) throw new Error('ERP CSV is empty');\n\n// Quote-aware split: commas and line breaks inside quotes stay in the cell.\nconst table = [];\nlet row = [], cell = '', quoted = false;\nfor (let i = 0; i < text.length; i++) {\n  const c = text[i];\n  if (quoted) {\n    if (c !== '\"') cell += c;\n    else if (text[i + 1] === '\"') { cell += '\"'; i++; }\n    else quoted = false;\n  } else if (c === '\"') quoted = true;\n  else if (c === ',') { row.push(cell); cell = ''; }\n  else if (c === '\\n') { row.push(cell); table.push(row); row = []; cell = ''; }\n  else if (c !== '\\r') cell += c;\n}\nrow.push(cell); table.push(row);\nif (quoted) throw new Error('CSV has an unclosed quote');\n\nconst headers = table[0].map(h => h.trim().toLowerCase());\nconst key = ['sku', 'ref_id'].find(k => headers.includes(k));\nif (!key) throw new Error('CSV has no sku or ref_id column');\n\nconst seen = new Set();\nconst clean_rows = [];\nconst duplicates_removed = [];\nfor (const cells of table.slice(1)) {\n  if (cells.every(v => !v.trim())) continue;\n  const r = Object.fromEntries(headers.map((h, i) => [h, (cells[i] ?? '').trim()]));\n  const id = r[key].toUpperCase();\n  if (id && seen.has(id)) { duplicates_removed.push(r[key]); continue; }\n  seen.add(id);\n  clean_rows.push(r);\n}\nif (!clean_rows.length) throw new Error('CSV has headers but no data rows');\nreturn [{ json: { clean_rows, duplicates_removed } }];"
       },
+      "id": "clean-validate",
       "name": "Clean & Validate",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [680, 300]
+      "position": [
+        440,
+        0
+      ]
     },
     {
       "parameters": {
@@ -44,77 +61,195 @@
         "url": "https://supply-chain-copilot-iota.vercel.app/api/analyze",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { rows: $json.clean_rows, mode: 'OPS', sourceLabel: 'n8n-daily-triage' } }}",
+        "jsonBody": "={{ JSON.stringify({ rows: $json.clean_rows, mode: 'OPS', sourceLabel: 'n8n-daily-triage' }) }}",
         "options": {
           "timeout": 20000
-        }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
       },
+      "id": "copilot-analyst",
       "name": "Copilot Analyst",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [900, 300]
+      "position": [
+        660,
+        0
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const c = $input.first().json;\nconst exceptions = Array.isArray(c.exceptions) ? c.exceptions : [];\nconst hasP1 = exceptions.some(e => e.severity === 'P1');\nconst needsHuman = c.status === 'CRITICAL' || (exceptions.length > 0 && c.human_approval_required === true);\nreturn [{ json: { ...c, hasP1, needs_human: needsHuman } }];"
+        "jsCode": "const r = $input.first().json;\nif (!r.status || !Array.isArray(r.exceptions)) throw new Error('Unexpected API response');\nconst hasP1 = r.exceptions.some(e => e.severity === 'P1');\nconst needs_human = r.status === 'CRITICAL' || r.exceptions.some(e => e.human_approval_required === true);\nconst duplicates_removed = $('Clean & Validate').first().json.duplicates_removed;\nreturn [{ json: { ...r, hasP1, needs_human, duplicates_removed } }];"
       },
+      "id": "deterministic-re-check",
       "name": "Deterministic Re-Check",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1120, 300]
+      "position": [
+        880,
+        0
+      ]
     },
     {
       "parameters": {
         "conditions": {
-          "boolean": [
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
             {
-              "value1": "={{ $json.needs_human }}",
-              "value2": true
+              "id": "needs-human",
+              "leftValue": "={{ $json.needs_human }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
             }
           ]
-        }
+        },
+        "options": {}
       },
+      "id": "hitl-gate",
       "name": "HITL Gate",
       "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [1340, 300]
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ]
     },
     {
       "parameters": {
+        "method": "POST",
         "url": "https://hooks.slack.com/services/REPLACE/WITH/WEBHOOK",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { text: `HITL Required (${$json.status}): ${$json.summary}` } }}"
+        "jsonBody": "={{ JSON.stringify({ text: 'Approval needed (' + $json.status + '): ' + $json.summary + '\\n' + $json.exceptions.map(e => e.severity + ' ' + e.id + ': ' + e.issue).join('\\n') + ($json.duplicates_removed.length ? '\\nDuplicate rows removed: ' + $json.duplicates_removed.join(', ') : '') }) }}",
+        "options": {}
       },
+      "id": "slack-approval-queue",
       "name": "Slack Approval Queue",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1580, 200]
+      "position": [
+        1320,
+        -100
+      ]
     },
     {
       "parameters": {
+        "method": "POST",
         "url": "https://sheets.googleapis.com/REPLACE_OPS_LOG_ENDPOINT",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { status: $json.status, summary: $json.summary, exceptions: $json.exceptions } }}"
+        "jsonBody": "={{ (() => { const r = $('Deterministic Re-Check').first().json; return JSON.stringify({ run_at: $now.toISO(), status: r.status, summary: r.summary, hasP1: r.hasP1, needs_human: r.needs_human, exception_count: r.exceptions.length, duplicates_removed: r.duplicates_removed }); })() }}",
+        "options": {}
       },
+      "id": "log-to-ops-sheet",
       "name": "Log to Ops Sheet",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1580, 420]
+      "position": [
+        1540,
+        0
+      ]
     }
   ],
   "connections": {
-    "Schedule Trigger (07:00 IST)": { "main": [[{ "node": "Fetch ERP CSV", "type": "main", "index": 0 }]] },
-    "Fetch ERP CSV": { "main": [[{ "node": "Clean & Validate", "type": "main", "index": 0 }]] },
-    "Clean & Validate": { "main": [[{ "node": "Copilot Analyst", "type": "main", "index": 0 }]] },
-    "Copilot Analyst": { "main": [[{ "node": "Deterministic Re-Check", "type": "main", "index": 0 }]] },
-    "Deterministic Re-Check": { "main": [[{ "node": "HITL Gate", "type": "main", "index": 0 }]] },
+    "Schedule Trigger (07:00 IST)": {
+      "main": [
+        [
+          {
+            "node": "Fetch ERP CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch ERP CSV": {
+      "main": [
+        [
+          {
+            "node": "Clean & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean & Validate": {
+      "main": [
+        [
+          {
+            "node": "Copilot Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Copilot Analyst": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Re-Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic Re-Check": {
+      "main": [
+        [
+          {
+            "node": "HITL Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "HITL Gate": {
       "main": [
-        [{ "node": "Slack Approval Queue", "type": "main", "index": 0 }],
-        [{ "node": "Log to Ops Sheet", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Slack Approval Queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Ops Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Approval Queue": {
+      "main": [
+        [
+          {
+            "node": "Log to Ops Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
-  }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "active": false
 }
