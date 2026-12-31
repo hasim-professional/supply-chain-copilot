@@ -1,0 +1,120 @@
+﻿{
+  "name": "Supply Chain Daily Triage (HITL)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger (07:00 IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://erp.internal/export/inventory.csv",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "name": "Fetch ERP CSV",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.data || '';\nconst lines = String(raw).split(/\\r?\\n/).map(l => l.trim()).filter(Boolean);\nif (lines.length < 2) {\n  throw new Error('Empty ERP CSV — aborting before HITL approval.');\n}\nconst headers = lines[0].split(',').map(h => h.trim());\nconst seen = new Set();\nconst cleanRows = [];\nfor (let i = 1; i < lines.length; i++) {\n  const cells = lines[i].split(',').map(c => c.trim());\n  const row = {};\n  headers.forEach((h, idx) => { row[h] = cells[idx] ?? ''; });\n  const key = row.sku || row.ref_id || `${i}`;\n  if (seen.has(key)) continue;\n  seen.add(key);\n  cleanRows.push(row);\n}\nreturn [{ json: { clean_rows: cleanRows } }];"
+      },
+      "name": "Clean & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://supply-chain-copilot-iota.vercel.app/api/analyze",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { rows: $json.clean_rows, mode: 'OPS', sourceLabel: 'n8n-daily-triage' } }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "name": "Copilot Analyst",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $input.first().json;\nconst exceptions = Array.isArray(c.exceptions) ? c.exceptions : [];\nconst hasP1 = exceptions.some(e => e.severity === 'P1');\nconst needsHuman = c.status === 'CRITICAL' || (exceptions.length > 0 && c.human_approval_required === true);\nreturn [{ json: { ...c, hasP1, needs_human: needsHuman } }];"
+      },
+      "name": "Deterministic Re-Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needs_human }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "HITL Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://hooks.slack.com/services/REPLACE/WITH/WEBHOOK",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: `HITL Required (${$json.status}): ${$json.summary}` } }}"
+      },
+      "name": "Slack Approval Queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1580, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://sheets.googleapis.com/REPLACE_OPS_LOG_ENDPOINT",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { status: $json.status, summary: $json.summary, exceptions: $json.exceptions } }}"
+      },
+      "name": "Log to Ops Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1580, 420]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (07:00 IST)": { "main": [[{ "node": "Fetch ERP CSV", "type": "main", "index": 0 }]] },
+    "Fetch ERP CSV": { "main": [[{ "node": "Clean & Validate", "type": "main", "index": 0 }]] },
+    "Clean & Validate": { "main": [[{ "node": "Copilot Analyst", "type": "main", "index": 0 }]] },
+    "Copilot Analyst": { "main": [[{ "node": "Deterministic Re-Check", "type": "main", "index": 0 }]] },
+    "Deterministic Re-Check": { "main": [[{ "node": "HITL Gate", "type": "main", "index": 0 }]] },
+    "HITL Gate": {
+      "main": [
+        [{ "node": "Slack Approval Queue", "type": "main", "index": 0 }],
+        [{ "node": "Log to Ops Sheet", "type": "main", "index": 0 }]
+      ]
+    }
+  }
+}
