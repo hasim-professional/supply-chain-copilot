@@ -1,0 +1,266 @@
+{
+  "name": "SCM Inbound Exception Control Tower",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "43054ed5-40c0-46f6-85e6-1b49448cfa81",
+      "name": "Run Manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sample data. A webhook call may send its own { \"po\": [...], \"asn\": [...] } instead.\nconst body = $input.first().json.body || {};\nconst P = (po_id, sku_id, uom, qty_ordered, unit_price, promised_date) => ({ po_id, sku_id, uom, qty_ordered, unit_price, promised_date });\nconst A = (asn_id, po_id, sku_id, uom, qty_shipped, unit_price, eta_date) => ({ asn_id, po_id, sku_id, uom, qty_shipped, unit_price, eta_date });\nconst po = [\n  P('PO-1001','SKU-A1','BOX',100,450,'2026-12-26'),\n  P('PO-1002','SKU-B2','BOX',200,300,'2026-12-27'),\n  P('PO-1003','SKU-C3','CARTON',150,800,'2026-12-28'),\n  P('PO-1004','SKU-D4','PALLET',40,5200,'2026-12-29'),\n  P('PO-1005','SKU-E5','BOX',300,190,'2026-12-30'),\n  P('PO-1006','SKU-F6','UNIT',500,120,'2026-12-31')\n];\nconst asn = [\n  A('ASN-5001','PO-1001','SKU-A1','BOX',100,450,'2026-12-26'),\n  A('ASN-5002','PO-1006','SKU-F6','UNIT',505,120,'2026-12-31'),\n  A('ASN-5003','PO-9999','SKU-X9','BOX',80,500,'2026-12-26'),\n  A('ASN-5001','PO-1001','SKU-A1','BOX',100,450,'2026-12-26'),\n  A('ASN-5004','PO-1002','SKU-B2','BOX',260,300,'2026-12-27'),\n  A('ASN-5005','PO-1003','SKU-C3','CARTON',150,896,'2026-12-28'),\n  A('ASN-5006','PO-1004','SKU-D4','PALLET',40,5200,'2027-01-03'),\n  A('ASN-5007','PO-1005','SKU-E5','PACK',300,190,'2026-12-30')\n];\nreturn [{ json: { po: body.po || po, asn: body.asn || asn } }];"
+      },
+      "id": "43561dda-1f65-45ac-ac61-f950832a092c",
+      "name": "Load PO and ASN Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { po, asn } = $input.first().json;\nconst clean = (v) => String(v).trim().toUpperCase();\nconst r9 = (v) => Math.round(v * 1e9) / 1e9;\nconst lines = asn.map((a) => {\n  if (!(Number(a.qty_shipped) >= 0) || !(Number(a.unit_price) >= 0) || isNaN(Date.parse(a.eta_date))) {\n    throw new Error('Invalid quantity, price or date in ' + a.asn_id);\n  }\n  const p = po.find((x) => clean(x.po_id) === clean(a.po_id) && clean(x.sku_id) === clean(a.sku_id));\n  const codes = [];\n  let q = 0, pv = 0, variance = 0;\n  if (!p) codes.push('E_MISSING_PO');\n  if (asn.filter((x) => clean(x.asn_id) === clean(a.asn_id)).length > 1) codes.push('E_DUP_ASN');\n  if (p) {\n    q = r9(Math.abs(a.qty_shipped - p.qty_ordered) / Math.max(Number(p.qty_ordered), 1));\n    pv = r9(Math.abs(a.unit_price - p.unit_price) / Math.max(Number(p.unit_price), 0.01));\n    variance = Math.round((a.qty_shipped * a.unit_price - p.qty_ordered * p.unit_price) * 100) / 100;\n    if (clean(a.uom) !== clean(p.uom)) codes.push('E_UOM_MISMATCH');\n    if (q > 0.02) codes.push('E_QTY_VAR');\n    if (pv > 0.01) codes.push('E_PRICE_VAR');\n    if (Date.parse(a.eta_date) > Date.parse(p.promised_date)) codes.push('E_LATE_ETA');\n  }\n  let severity = 'OK';\n  if (!p || q > 0.15 || pv > 0.05) severity = 'CRITICAL';\n  else if (codes.some((c) => ['E_QTY_VAR', 'E_PRICE_VAR', 'E_UOM_MISMATCH'].includes(c))) severity = 'HIGH';\n  else if (codes.length) severity = 'MEDIUM';\n  return { asn_id: a.asn_id, po_id: a.po_id, sku_id: a.sku_id, severity, codes, variance_inr: variance };\n});\nconst rank = { CRITICAL: 3, HIGH: 2, MEDIUM: 1 };\nconst exceptions = lines.filter((l) => l.severity !== 'OK').sort((x, y) => rank[y.severity] - rank[x.severity]);\nconst count = (s) => exceptions.filter((l) => l.severity === s).length;\nreturn [{ json: {\n  total_lines: lines.length,\n  exceptions_count: exceptions.length,\n  critical: count('CRITICAL'), high: count('HIGH'), medium: count('MEDIUM'),\n  net_variance_inr: lines.reduce((s, l) => s + l.variance_inr, 0),\n  exceptions\n} }];"
+      },
+      "id": "a7ee8a18-9300-40f8-8551-d0283f1c93b6",
+      "name": "Check Exceptions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.exceptions_count }}",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              },
+              "rightValue": 0
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "95194b81-563c-4679-b027-0b98d3e7915d",
+      "name": "Any Exceptions?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $input.first().json;\nconst inr = (n) => 'INR ' + Number(n).toLocaleString('en-IN');\nconst rows = p.exceptions.slice(0, 10).map((e) => '[' + e.severity + '] ' + e.asn_id + ' | ' + e.po_id + '/' + e.sku_id + ' | ' + e.codes.join(', ') + ' | ' + inr(e.variance_inr));\nif (p.exceptions_count > 10) rows.push('... and ' + (p.exceptions_count - 10) + ' more');\nreturn [{ json: {\n  subject: 'Inbound exceptions: ' + p.exceptions_count + ' of ' + p.total_lines + ' ASN lines (' + p.critical + ' critical)',\n  message: ['Critical ' + p.critical + ' | High ' + p.high + ' | Medium ' + p.medium, 'Net variance: ' + inr(p.net_variance_inr)].concat(rows).join(String.fromCharCode(10)),\n  exceptions_count: p.exceptions_count\n} }];"
+      },
+      "id": "186f4a7c-dba8-4bba-91ae-32da787d4a94",
+      "name": "Format Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { message: 'No inbound exceptions', exceptions_count: 0 } }];"
+      },
+      "id": "6bda6661-1247-455e-9ea0-6d0314ea224a",
+      "name": "No Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "scm-control-tower",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "995967a1-f97f-4425-a3a4-b3d867883998",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        192
+      ],
+      "webhookId": "62b052b7-2cc0-46a1-9b25-459373f57205"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "42b640c1-348b-4824-9ac0-c4f4204953aa",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "hasimhas591@gmail.com",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "=Hello,\n\nThe inbound shipment check found exceptions that need action.\n\n{{ $json.message }}\n\nPlease review the critical items first and contact the vendor before the shipment arrives.\n\nRegards,\nSCM Control Tower",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e87af538-60c2-4a3c-b0b2-f6da103d6ae2",
+      "name": "Send Email Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.3,
+      "position": [
+        1168,
+        16
+      ],
+      "webhookId": "b5c5ad27-fbb5-405f-94f6-43fee92bfa9c",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "UlO4rRNRSXXmQEy6",
+          "name": "Gmail account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Run Manually": {
+      "main": [
+        [
+          {
+            "node": "Load PO and ASN Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load PO and ASN Data": {
+      "main": [
+        [
+          {
+            "node": "Check Exceptions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Exceptions": {
+      "main": [
+        [
+          {
+            "node": "Any Exceptions?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Exceptions?": {
+      "main": [
+        [
+          {
+            "node": "Format Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load PO and ASN Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load PO and ASN Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Email Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "6f2eb90a-cb73-4a0a-b69d-68bda9997e54",
+  "meta": {
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp",
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f847c82630f4bdf50e6005081434672b937ffcbf9f21566d3aa6b086f881329c"
+  },
+  "nodeGroups": [],
+  "id": "Cyrqn4cqMMG4lx6W",
+  "tags": []
+}
