@@ -1,8 +1,8 @@
-## Live demo
-
-- **App:** https://supply-chain-copilot-iota.vercel.app (a supervisor password is needed to run an analysis)
-- **Control Tower Hub:** https://github.com/hasim-professional/scm-control-tower
-
+## Automation & Orchestration (n8n HITL)
+* **Workflow JSON (Public Export):** [n8n/daily-triage-workflow.json](https://github.com/hasim-professional/supply-chain-copilot/blob/main/n8n/daily-triage-workflow.json)
+* **Live n8n Cloud Instance:** `https://hasim-scm.app.n8n.cloud/workflow/ePBQ9GvmXgSFHSZM` *(private editor — import the JSON above to run your own copy)*
+* **Live Copilot App:** [supply-chain-copilot-iota.vercel.app](https://supply-chain-copilot-iota.vercel.app)
+* **Control Tower Hub:** [hasim-professional/scm-control-tower](https://github.com/hasim-professional/scm-control-tower)
 ![OPS Triage](docs/ops-triage.png)
 
 > **Known issue:** the audit trail (saved run history) is not working on the live app yet.# Supply Chain & Operations Copilot
