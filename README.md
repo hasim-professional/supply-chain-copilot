@@ -1,4 +1,11 @@
-# Supply Chain & Operations Copilot
+## Live demo
+
+- **App:** https://supply-chain-copilot-iota.vercel.app (a supervisor password is needed to run an analysis)
+- **Control Tower Hub:** https://github.com/hasim-professional/scm-control-tower
+
+![OPS Triage](docs/ops-triage.png)
+
+> **Known issue:** the audit trail (saved run history) is not working on the live app yet.# Supply Chain & Operations Copilot
 
 Audit-first AI analyst for Operations Management and ERP/reconciliation demos.
 The copilot is strictly a **router, analyst, validator, and communicator** —
