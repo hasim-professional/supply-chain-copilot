@@ -1,11 +1,11 @@
 // Test-only ESM loader: resolves "@/" to src/ and extensionless relative
 // imports to their .ts files so node --experimental-strip-types can import
 // the real TypeScript sources without a build step.
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
 
-const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function withExt(p) {
   if (path.extname(p)) return p;
@@ -18,8 +18,9 @@ export async function resolve(specifier, context, next) {
     return { url: pathToFileURL(withExt(path.join(ROOT, "src", specifier.slice(2)))).href, shortCircuit: true };
   }
   if ((specifier.startsWith("./") || specifier.startsWith("../")) && context.parentURL?.startsWith("file://")) {
-    const base = path.dirname(new URL(context.parentURL).pathname);
+    const base = path.dirname(fileURLToPath(context.parentURL));
     return { url: pathToFileURL(withExt(path.join(base, specifier))).href, shortCircuit: true };
   }
   return next(specifier, context);
 }
+
