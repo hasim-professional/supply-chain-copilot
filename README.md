@@ -128,3 +128,14 @@ npx tsc --noEmit
 npm run lint
 npm run build
 ```
+
+## n8n Workflows & Live Links
+
+### 1. Supply Chain Daily Triage (HITL)
+* **Workflow JSON:** [n8n/daily-triage-workflow.json](https://github.com/hasim-professional/supply-chain-copilot/blob/main/n8n/daily-triage-workflow.json)
+* **Live App:** [supply-chain-copilot-iota.vercel.app](https://supply-chain-copilot-iota.vercel.app)
+
+### 2. SCM Inbound Exception Control Tower
+* **Workflow JSON:** [n8n/sap-inbound-expediting-workflow.json](https://github.com/hasim-professional/supply-chain-copilot/blob/main/n8n/sap-inbound-expediting-workflow.json)
+* **n8n Cloud Editor (auth required):** `https://hasim-scm.app.n8n.cloud/workflow/Cyrqn4cqMMG4lx6W`
+* **Control Tower Hub:** [hasim-professional/scm-control-tower](https://github.com/hasim-professional/scm-control-tower)
